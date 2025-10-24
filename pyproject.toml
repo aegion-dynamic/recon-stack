@@ -1,0 +1,54 @@
+[project]
+name = "recon-stack"
+version = "1.0.0"
+description = "Automated Cybersecurity Reconnaissance Pipeline"
+authors = [
+    {name = "Radhakrishna Sanka", email = "rkrishnasanka@gmail.com"}
+]
+readme = "README.md"
+requires-python = ">=3.10.0,<3.11"
+dependencies = [
+    "requests>=2.31.0",
+    "dnspython>=2.4.0",
+    "cryptography>=41.0.0",
+    "urllib3>=2.0.0",
+    "beautifulsoup4>=4.12.0",
+    "lxml>=4.9.0",
+    "colorama>=0.4.6",
+    "rich>=13.7.0",
+    "python-dotenv>=1.0.0",
+    "pandas>=2.1.0",
+    "click>=8.1.0",
+    "bs4 (>=0.0.2,<0.0.3)",
+    "python-whois @ git+https://github.com/aegion-dynamic/whois.git",
+]
+
+[project.scripts]
+recon-stack = "recon_stack.cli:cli"
+
+[project.urls]
+Homepage = "https://github.com/yourusername/recon-stack"
+Repository = "https://github.com/yourusername/recon-stack"
+Issues = "https://github.com/yourusername/recon-stack/issues"
+
+[tool.poetry]
+name = "recon-stack"
+version = "1.0.0"
+description = "Automated Cybersecurity Reconnaissance Pipeline"
+authors = ["Radhakrishna Sanka <rkrishnasanka@gmail.com>"]
+readme = "README.md"
+packages = [{include = "recon_stack"}]
+
+[tool.poetry.scripts]
+recon-stack = "recon_stack.cli:cli"
+recon = "recon_stack.cli:cli"
+
+[tool.poetry.group.dev.dependencies]
+pylint = "^4.0.1"
+mypy = "^1.18.2"
+isort = "^7.0.0"
+black = "^25.9.0"
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
