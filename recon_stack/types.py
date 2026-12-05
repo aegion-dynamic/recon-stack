@@ -16,6 +16,7 @@ class DNSRecordInfo(TypedDict):
 
 class WhoisInfo(TypedDict):
     """WHOIS information"""
+    error: Optional[str]
     domain_name: Optional[str]
     registrar: Optional[str]
     registrar_url: Optional[List[str]]
@@ -42,7 +43,7 @@ class DNSAnalysisResults(TypedDict):
     """DNS analysis results"""
     domain: str
     timestamp: str
-    dns_records: Dict[str, List[str]]
+    dns_records: Dict[str, Union[List[str], Dict[str, str]]]
     whois_info: WhoisInfo
     summary: Dict[str, Any]
 
