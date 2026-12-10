@@ -5,10 +5,11 @@ Equivalent to curl -I functionality with security header analysis.
 """
 import re
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Mapping
 from urllib.parse import urlparse
 
 import requests
+from requests.structures import CaseInsensitiveDict
 
 from ..logging_config import get_module_logger
 from ..types import HeadersReviewResults, SecurityHeader
@@ -28,11 +29,12 @@ class HeadersReviewer:
             target_domain: Target domain to analyze (can be URL or domain)
         """
         # Parse the domain from URL if needed
+        self.original_target = target_domain
         self.target_domain = self._extract_domain(target_domain)
         self.logger = get_module_logger("headers_review")
         
         # Security headers to check
-        self.security_headers = {
+        self.security_headers: Dict[str, Dict[str, Any]] = {
             "Content-Security-Policy": {
                 "description": "Prevents XSS attacks by controlling resource loading",
                 "required": True,
@@ -101,6 +103,26 @@ class HeadersReviewer:
             "X-Cache-Status"
         ]
     
+    def _resolve_target_url(self, target: str) -> str:
+        """Preserve the requested HTTP endpoint without following redirects."""
+        target = target.strip()
+
+        if "://" not in target:
+            target = f"https://{target}"
+
+        parsed = urlparse(target)
+
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError("Only HTTP and HTTPS targets are supported")
+
+        if not parsed.hostname:
+            raise ValueError("Invalid target hostname")
+
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("Credentials in target URLs are not supported")
+
+        return parsed._replace(fragment="").geturl()
+
     def _extract_domain(self, target: str) -> str:
         """
         Extract domain name from URL or return domain as-is.
@@ -142,14 +164,17 @@ class HeadersReviewer:
             "security_headers": {},
             "server_info": {},
             "cookie_analysis": {},
-            "security_score": 0,
+            "cache_analysis": {},
+            "cors_analysis": {},
+            "security_score": None,
             "recommendations": [],
             "summary": {}
         }
         
         try:
             # Get HTTP headers
-            all_headers = self._get_http_headers()
+            self._raw_cookie_headers: Optional[List[str]] = None
+            all_headers = CaseInsensitiveDict(self._get_http_headers())
             
             # Analyze security headers
             results["security_headers"] = self._analyze_security_headers(all_headers)
@@ -159,6 +184,8 @@ class HeadersReviewer:
             
             # Analyze cookies
             results["cookie_analysis"] = self._analyze_cookies(all_headers)
+            results["cache_analysis"] = self._analyze_cache_headers(all_headers)
+            results["cors_analysis"] = self._analyze_cors_headers(all_headers)
             
             # Calculate security score
             results["security_score"] = self._calculate_security_score(results["security_headers"])
@@ -167,18 +194,29 @@ class HeadersReviewer:
             results["recommendations"] = self._generate_recommendations(results["security_headers"])
             
             # Generate summary
-            results["summary"] = self._generate_summary(results)
+            results["summary"] = self._generate_summary({
+                **results,
+                "all_headers": all_headers,
+                "missing_security_headers": self._check_missing_security_headers(all_headers),
+                "information_disclosure": self._check_information_disclosure(all_headers)
+            })
             
             self.logger.info("HTTP headers review completed successfully")
             
         except Exception as e:
             self.logger.error(f"HTTP headers review failed: {str(e)}")
             # Add error to results while maintaining type safety
-            results["summary"] = {"error": str(e)}
+            results["security_score"] = None
+            results["summary"] = {
+                "status": "failed",
+                "error": str(e),
+                "risk_level": "Unknown",
+                "security_score": None
+            }
         
         return results
     
-    def _get_http_headers(self) -> Dict[str, str]:
+    def _get_http_headers(self) -> CaseInsensitiveDict[str]:
         """
         Get HTTP response headers.
         
@@ -188,19 +226,33 @@ class HeadersReviewer:
         self.logger.info("Retrieving HTTP headers")
         
         try:
-            url = f"https://{self.target_domain}"
-            response = requests.head(url, timeout=10, allow_redirects=True)
+            url = self._resolve_target_url(self.original_target)
+            response = requests.head(
+                url, timeout=10, allow_redirects=False
+            )
+
+            if not 200 <= response.status_code < 300:
+                raise ValueError(
+                    f"HTTP status {response.status_code}: "
+                    "header coverage not assessed"
+                )
             
-            headers = dict(response.headers)
+            headers = CaseInsensitiveDict(response.headers)
+            raw_headers = getattr(response.raw, "headers", None)
+            getlist = getattr(raw_headers, "getlist", None)
+            self._raw_cookie_headers = (
+                list(getlist("Set-Cookie"))
+                if callable(getlist) else None
+            )
             self.logger.debug(f"Retrieved {len(headers)} headers")
             
             return headers
             
         except Exception as e:
             self.logger.warning(f"Failed to retrieve headers: {str(e)}")
-            return {}
+            raise
     
-    def _analyze_security_headers(self, headers: Dict[str, str]) -> Dict[str, SecurityHeader]:
+    def _analyze_security_headers(self, headers: Mapping[str, str]) -> Dict[str, SecurityHeader]:
         """
         Analyze security headers present in the response.
         
@@ -211,6 +263,7 @@ class HeadersReviewer:
             Dict containing security header analysis
         """
         self.logger.info("Analyzing security headers")
+        headers = CaseInsensitiveDict(headers)
         
         security_analysis = {}
         
@@ -223,7 +276,7 @@ class HeadersReviewer:
                     present=True,
                     value=header_value,
                     security_level=header_info["severity"],
-                    recommendation=self._analyze_header_value(header_name, header_value)
+                    recommendation=self._format_header_recommendation(header_name, header_value)
                 )
                 
                 self.logger.debug(f"Found security header: {header_name}")
@@ -233,12 +286,15 @@ class HeadersReviewer:
                     present=False,
                     value=None,
                     security_level=header_info["severity"],
-                    recommendation=f"Add {header_name} header for better security"
+                    recommendation=(
+                        f"Review applicability of {header_name}"
+                        if header_info["required"] else None
+                    )
                 )
         
         return security_analysis
     
-    def _analyze_server_info(self, headers: Dict[str, str]) -> Dict[str, Any]:
+    def _analyze_server_info(self, headers: Mapping[str, str]) -> Dict[str, Any]:
         """
         Analyze server information from headers.
         
@@ -264,79 +320,75 @@ class HeadersReviewer:
         
         return server_info
     
-    def _analyze_cookies(self, headers: Dict[str, str]) -> Dict[str, Any]:
-        """
-        Analyze cookies from Set-Cookie headers.
-        
-        Args:
-            headers: HTTP response headers
-            
-        Returns:
-            Dict containing cookie analysis
-        """
-        cookie_analysis = {
+    def _analyze_cookies(self, headers: Mapping[str, str]) -> Dict[str, Any]:
+        """Analyze cookie attributes without exposing cookie values."""
+        cookie_analysis: Dict[str, Any] = {
             "cookies": [],
             "security_flags": {},
             "recommendations": []
         }
-        
-        set_cookie_headers = [v for k, v in headers.items() if k.lower() == "set-cookie"]
-        
+
+        headers = CaseInsensitiveDict(headers)
+        raw_headers = getattr(self, "_raw_cookie_headers", None)
+
+        if raw_headers is not None:
+            set_cookie_headers = raw_headers
+        else:
+            value = headers.get("Set-Cookie")
+            set_cookie_headers = [value] if value else []
+
         for cookie_header in set_cookie_headers:
-            cookie_parts = cookie_header.split(";")
-            cookie_name = cookie_parts[0].split("=")[0].strip()
-            
+            parts = cookie_header.split(";")
+            name, separator, _ = parts[0].partition("=")
+
+            if not separator or not name.strip():
+                continue
+
+            cookie_name = name.strip()
+            attributes = {}
+
+            for part in parts[1:]:
+                key, _, value = part.strip().partition("=")
+                attributes[key.lower()] = value.strip()
+
             cookie_info = {
                 "name": cookie_name,
-                "secure": "Secure" in cookie_header,
-                "http_only": "HttpOnly" in cookie_header,
-                "same_site": None
+                "secure": "secure" in attributes,
+                "http_only": "httponly" in attributes,
+                "same_site": attributes.get("samesite") or None
             }
-            
-            # Check for SameSite attribute
-            for part in cookie_parts:
-                if "SameSite" in part:
-                    cookie_info["same_site"] = part.split("=")[1].strip()
-            
+
             cookie_analysis["cookies"].append(cookie_info)
-            
-            # Security recommendations
+
             if not cookie_info["secure"]:
-                cookie_analysis["recommendations"].append(f"Cookie '{cookie_name}' should have Secure flag")
+                cookie_analysis["recommendations"].append(
+                    f"Review Secure flag for cookie '{cookie_name}'"
+                )
+
             if not cookie_info["http_only"]:
-                cookie_analysis["recommendations"].append(f"Cookie '{cookie_name}' should have HttpOnly flag")
-        
+                cookie_analysis["recommendations"].append(
+                    f"Review HttpOnly applicability for cookie '{cookie_name}'"
+                )
+
         return cookie_analysis
-    
-    def _calculate_security_score(self, security_headers: Dict[str, SecurityHeader]) -> int:
-        """
-        Calculate security score based on headers.
-        
-        Args:
-            security_headers: Security headers analysis
-            
-        Returns:
-            Security score (0-100)
-        """
-        total_score = 0
-        max_score = 0
-        
-        for header_name, header_info in security_headers.items():
-            max_score += 10  # Each header worth 10 points
-            
-            if header_info["present"]:
-                if header_info["security_level"] == "High":
-                    total_score += 10
-                elif header_info["security_level"] == "Medium":
-                    total_score += 7
-                else:
-                    total_score += 5
-        
-        if max_score == 0:
-            return 0
-        
-        return int((total_score / max_score) * 100)
-    
+
+    def _calculate_security_score(
+        self, security_headers: Dict[str, SecurityHeader]
+    ) -> int:
+        """Calculate baseline header presence coverage, not vulnerability risk."""
+        baseline = [
+            name for name, config in self.security_headers.items()
+            if config["required"]
+        ]
+
+        present = sum(
+            1 for name in baseline
+            if name in security_headers
+            and security_headers[name]["present"]
+        )
+
+        return int(100 * present / len(baseline)) if baseline else 0
+
     def _generate_recommendations(self, security_headers: Dict[str, SecurityHeader]) -> List[str]:
         """
         Generate security recommendations based on headers.
@@ -350,13 +402,19 @@ class HeadersReviewer:
         recommendations = []
         
         for header_name, header_info in security_headers.items():
-            if not header_info["present"]:
-                recommendations.append(f"Add {header_name} header for better security")
-            elif header_info["recommendation"]:
+            if header_info["recommendation"]:
                 recommendations.append(header_info["recommendation"])
         
         return recommendations
     
+    def _format_header_recommendation(
+        self, header_name: str, header_value: str
+    ) -> Optional[str]:
+        """Convert structured analysis into a textual recommendation."""
+        analysis = self._analyze_header_value(header_name, header_value)
+        recommendations = analysis.get("recommendations", [])
+        return "; ".join(recommendations) if recommendations else None
+
     def _analyze_header_value(self, header_name: str, header_value: str) -> Dict[str, Any]:
         """
         Analyze the value of a specific security header.
@@ -368,7 +426,7 @@ class HeadersReviewer:
         Returns:
             Dict containing header value analysis
         """
-        analysis = {
+        analysis: Dict[str, Any] = {
             "valid": True,
             "recommendations": [],
             "issues": []
@@ -392,7 +450,10 @@ class HeadersReviewer:
         
         elif header_name == "Strict-Transport-Security":
             # Check for max-age
-            if "max-age" not in header_lower:
+            if not re.search(
+                r"(?:^|;)\s*max-age\s*=\s*\d+\s*(?:;|$)",
+                header_lower
+            ):
                 analysis["issues"].append("Missing max-age directive")
                 analysis["recommendations"].append("Add max-age directive (recommended: 31536000)")
             
@@ -403,31 +464,34 @@ class HeadersReviewer:
         elif header_name == "X-Frame-Options":
             # Check for valid values
             valid_values = ["deny", "sameorigin"]
-            if not any(value in header_lower for value in valid_values):
+            if header_lower.strip() not in valid_values:
                 analysis["issues"].append("Invalid X-Frame-Options value")
                 analysis["recommendations"].append("Use 'deny' or 'sameorigin'")
         
         elif header_name == "X-Content-Type-Options":
             # Should be nosniff
-            if "nosniff" not in header_lower:
+            if header_lower.strip() != "nosniff":
                 analysis["issues"].append("X-Content-Type-Options should be 'nosniff'")
                 analysis["recommendations"].append("Set value to 'nosniff'")
         
         elif header_name == "X-XSS-Protection":
             # Check for proper configuration
-            if "1; mode=block" not in header_lower:
-                analysis["recommendations"].append("Consider using '1; mode=block' for better protection")
+            if header_lower.strip() != "0":
+                analysis["recommendations"].append(
+                    "Legacy browser XSS filtering is deprecated; prefer a well-configured CSP"
+                )
         
         elif header_name == "Referrer-Policy":
             # Check for valid values
             valid_values = ["no-referrer", "no-referrer-when-downgrade", "origin", "origin-when-cross-origin", "same-origin", "strict-origin", "strict-origin-when-cross-origin", "unsafe-url"]
-            if not any(value in header_lower for value in valid_values):
+            if header_lower.strip() not in valid_values:
                 analysis["issues"].append("Invalid Referrer-Policy value")
                 analysis["recommendations"].append("Use a valid referrer policy value")
         
+        analysis["valid"] = not bool(analysis["issues"])
         return analysis
     
-    def _check_missing_security_headers(self, headers: Dict[str, str]) -> List[Dict[str, Any]]:
+    def _check_missing_security_headers(self, headers: Mapping[str, str]) -> List[Dict[str, Any]]:
         """
         Check for missing security headers.
         
@@ -452,7 +516,7 @@ class HeadersReviewer:
         
         return missing_headers
     
-    def _check_information_disclosure(self, headers: Dict[str, str]) -> List[Dict[str, Any]]:
+    def _check_information_disclosure(self, headers: Mapping[str, str]) -> List[Dict[str, Any]]:
         """
         Check for information disclosure through headers.
         
@@ -479,7 +543,7 @@ class HeadersReviewer:
         
         return disclosure_issues
     
-    def _analyze_cache_headers(self, headers: Dict[str, str]) -> Dict[str, Any]:
+    def _analyze_cache_headers(self, headers: Mapping[str, str]) -> Dict[str, Any]:
         """
         Analyze cache-related headers.
         
@@ -491,7 +555,7 @@ class HeadersReviewer:
         """
         self.logger.info("Analyzing cache headers")
         
-        cache_analysis = {
+        cache_analysis: Dict[str, Any] = {
             "cache_control": None,
             "etag": None,
             "last_modified": None,
@@ -537,7 +601,7 @@ class HeadersReviewer:
             return int(match.group(1))
         return None
     
-    def _analyze_cors_headers(self, headers: Dict[str, str]) -> Dict[str, Any]:
+    def _analyze_cors_headers(self, headers: Mapping[str, str]) -> Dict[str, Any]:
         """
         Analyze CORS-related headers.
         
@@ -549,7 +613,7 @@ class HeadersReviewer:
         """
         self.logger.info("Analyzing CORS headers")
         
-        cors_analysis = {
+        cors_analysis: Dict[str, Any] = {
             "access_control_allow_origin": None,
             "access_control_allow_methods": None,
             "access_control_allow_headers": None,
@@ -579,7 +643,7 @@ class HeadersReviewer:
                 "value": origin,
                 "wildcard": origin == "*",
                 "specific_origin": origin != "*" and origin != "null",
-                "risk": "High" if origin == "*" else "Low"
+                "risk": "Unknown"
             }
         
         if "Access-Control-Allow-Credentials" in headers:
@@ -587,7 +651,7 @@ class HeadersReviewer:
             cors_analysis["analysis"]["credentials"] = {
                 "value": credentials,
                 "enabled": credentials.lower() == "true",
-                "risk": "High" if credentials.lower() == "true" else "Low"
+                "risk": "Unknown"
             }
         
         return cors_analysis
@@ -602,7 +666,7 @@ class HeadersReviewer:
         Returns:
             Dict containing summary information
         """
-        summary = {
+        summary: Dict[str, Any] = {
             "total_headers": len(results.get("all_headers", {})),
             "security_headers_present": 0,
             "security_headers_missing": len(results.get("missing_security_headers", [])),
@@ -619,27 +683,22 @@ class HeadersReviewer:
                 summary["security_headers_present"] += 1
         
         # Calculate security score (0-100)
-        total_security_headers = len(self.security_headers)
-        present_security_headers = summary["security_headers_present"]
-        summary["security_score"] = int((present_security_headers / total_security_headers) * 100)
+        summary["security_score"] = results["security_score"]
+        summary["status"] = "completed"
         
         # Determine risk level
         missing_count = summary["security_headers_missing"]
         disclosure_count = summary["information_disclosure_count"]
         
-        if missing_count >= 5 or disclosure_count >= 3:
-            summary["risk_level"] = "High"
-        elif missing_count >= 3 or disclosure_count >= 1:
-            summary["risk_level"] = "Medium"
+        # Header observations alone cannot establish vulnerability severity.
+        summary["risk_level"] = "Unknown"
         
         # Generate recommendations
         if missing_count > 0:
-            summary["recommendations"].append(f"Add {missing_count} missing security headers")
+            summary["recommendations"].append(f"Review applicability of {missing_count} missing baseline headers")
         
         if disclosure_count > 0:
-            summary["recommendations"].append(f"Remove {disclosure_count} information disclosure headers")
+            summary["recommendations"].append(f"Review necessity of {disclosure_count} information disclosure headers")
         
-        if summary["security_score"] < 70:
-            summary["recommendations"].append("Improve overall security header implementation")
         
         return summary
