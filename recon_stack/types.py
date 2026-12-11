@@ -163,7 +163,9 @@ class HeadersReviewResults(TypedDict):
     security_headers: Dict[str, SecurityHeader]
     server_info: Dict[str, Any]
     cookie_analysis: Dict[str, Any]
-    security_score: int
+    cache_analysis: Dict[str, Any]
+    cors_analysis: Dict[str, Any]
+    security_score: Optional[int]
     recommendations: List[str]
     summary: Dict[str, Any]
 
@@ -237,7 +239,11 @@ class TLSInspectionResults(TypedDict):
 
 
 # Module Result Types
-class ModuleResult(TypedDict):
+class _ModuleResultOptional(TypedDict, total=False):
+    error: Optional[str]
+
+
+class ModuleResult(_ModuleResultOptional):
     """Individual module result"""
     status: str
     execution_time: float
