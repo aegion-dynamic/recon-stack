@@ -90,6 +90,18 @@ class ReconPipelineSupervisor:
                 
                 # Run the module
                 module_result = self.modules[module_name].run()
+
+                if module_name == "headers_review":
+                    summary = module_result.get("summary", {})
+                    if summary.get("status") == "failed":
+                        self.results["modules"][module_name] = ModuleResult(
+                            status="failed",
+                            execution_time=time.time() - module_start,
+                            results=module_result,
+                            error=summary.get("error", "Header assessment failed")
+                        )
+                        self.module_logger.error("HTTP header assessment failed")
+                        continue
                 
                 # Store results
                 self.results["modules"][module_name] = {
@@ -136,6 +148,19 @@ class ReconPipelineSupervisor:
         try:
             start_time = time.time()
             module_result = self.modules[module_name].run()
+
+            if module_name == "headers_review":
+                summary = module_result.get("summary", {})
+                if summary.get("status") == "failed":
+                    self.results["modules"][module_name] = ModuleResult(
+                        status="failed",
+                        execution_time=time.time() - start_time,
+                        results=module_result,
+                        error=summary.get("error", "Header assessment failed")
+                    )
+                    self.module_logger.error("HTTP header assessment failed")
+                    self._save_results()
+                    return module_result
             execution_time = time.time() - start_time
             
             self.results["modules"][module_name] = ModuleResult(

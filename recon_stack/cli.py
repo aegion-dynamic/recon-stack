@@ -51,7 +51,12 @@ def scan(domain, output_dir, verbose, module):
             ) as progress:
                 task = progress.add_task(f"Running {module}...", total=None)
                 result = supervisor.run_specific_module(module)
-                progress.update(task, description=f"[green]Completed {module}[/green]")
+                status = supervisor.results["modules"][module]["status"]
+                color = "green" if status == "completed" else "red"
+                progress.update(
+                    task,
+                    description=f"[{color}]{module}: {status}[/{color}]"
+                )
         else:
             # Run full scan
             console.print("[yellow]Running full reconnaissance pipeline...[/yellow]")
@@ -62,12 +67,18 @@ def scan(domain, output_dir, verbose, module):
             ) as progress:
                 task = progress.add_task("Running reconnaissance...", total=None)
                 result = supervisor.run_full_reconnaissance()
-                progress.update(task, description="[green]Reconnaissance completed[/green]")
+                progress.update(task, description="Reconnaissance execution finished")
         
         # Display summary
-        _display_summary(supervisor.get_summary())
+        summary = supervisor.get_summary()
+        _display_summary(summary)
         
-        console.print(f"[green]✓ Scan completed successfully![/green]")
+        if summary["failed_modules"] > 0:
+            console.print(
+                "[yellow]Scan finished with failed assessments.[/yellow]"
+            )
+        else:
+            console.print("[green]✓ Scan completed successfully![/green]")
         console.print(f"[blue]Results saved to: {output_dir}[/blue]")
         
     except Exception as e:
@@ -309,20 +320,35 @@ def _display_api_results(results):
 
 
 def _display_headers_results(results):
-    """Display headers review results"""
+    """Display headers review results."""
     summary = results.get("summary", {})
-    
+
     table = Table(title="HTTP Headers Review Summary")
     table.add_column("Metric", style="cyan")
     table.add_column("Value", style="green")
-    
-    table.add_row("Total Headers", str(summary.get("total_headers", 0)))
-    table.add_row("Security Headers Present", str(summary.get("security_headers_present", 0)))
-    table.add_row("Security Headers Missing", str(summary.get("security_headers_missing", 0)))
-    table.add_row("Information Disclosure", str(summary.get("information_disclosure_count", 0)))
-    table.add_row("Security Score", f"{summary.get('security_score', 0)}/100")
+
+    status = summary.get("status", "unknown")
+    table.add_row("Assessment Status", status)
+
+    if status == "failed" or summary.get("error"):
+        table.add_row("Error", str(summary.get("error", "Unknown")))
+        table.add_row("Header Coverage", "Not assessed")
+        table.add_row("Risk Level", "Unknown")
+        console.print(table)
+        return
+
+    table.add_row("Total Headers", str(summary.get("total_headers", "Unknown")))
+    table.add_row("Security Headers Present", str(summary.get("security_headers_present", "Unknown")))
+    table.add_row("Baseline Headers Missing", str(summary.get("security_headers_missing", "Unknown")))
+    table.add_row("Information Disclosure", str(summary.get("information_disclosure_count", "Unknown")))
+
+    score = summary.get("security_score")
+    table.add_row(
+        "Header Coverage",
+        f"{score}/100" if score is not None else "Not assessed"
+    )
     table.add_row("Risk Level", summary.get("risk_level", "Unknown"))
-    
+
     console.print(table)
 
 
