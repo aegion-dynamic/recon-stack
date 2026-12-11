@@ -16,19 +16,27 @@ The pipeline implements the following reconnaissance methodologies:
 
 ## Installation
 
-1. Clone the repository:
+### From Git (recommended)
+
+Install the package and `recon-stack` CLI directly from the repository with pip:
+
 ```bash
-git clone <repository-url>
+pip install git+https://github.com/aegion-dynamic/recon-stack.git
+```
+
+To pin a branch, tag, or commit:
+
+```bash
+pip install git+https://github.com/aegion-dynamic/recon-stack.git@main
+```
+
+Requires Python 3.10. After install, the `recon-stack` command is available on your PATH.
+
+### From a local clone (development)
+
+```bash
+git clone https://github.com/aegion-dynamic/recon-stack.git
 cd recon-stack
-```
-
-2. Install dependencies:
-```bash
-pip install -r requirements.txt
-```
-
-3. Install the package:
-```bash
 pip install -e .
 ```
 
@@ -38,32 +46,32 @@ pip install -e .
 
 #### Full Reconnaissance Scan
 ```bash
-python main.py scan example.com
+recon-stack scan example.com
 ```
 
 #### Run Specific Module
 ```bash
-python main.py scan example.com --module dns_analysis
+recon-stack scan example.com --module dns_analysis
 ```
 
 #### List Available Modules
 ```bash
-python main.py modules example.com
+recon-stack modules example.com
 ```
 
 #### Generate Report
 ```bash
-python main.py report output/recon_results_20250116_143022.json
+recon-stack report output/recon_results_20250116_143022.json
 ```
 
 #### Verbose Output
 ```bash
-python main.py scan example.com --verbose
+recon-stack scan example.com --verbose
 ```
 
 #### Custom Output Directory
 ```bash
-python main.py scan example.com --output-dir /path/to/output
+recon-stack scan example.com --output-dir /path/to/output
 ```
 
 ### Python API
