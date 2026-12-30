@@ -1,12 +1,13 @@
 [project]
 name = "recon-stack"
-version = "1.0.0"
+version = "0.1.2"
 description = "Automated Cybersecurity Reconnaissance Pipeline"
 authors = [
-    {name = "Radhakrishna Sanka", email = "rkrishnasanka@gmail.com"}
+    {name = "Radhakrishna Sanka", email = "rkrishnasanka@gmail.com"},
+    {name = "Pranav Varma", email = "pranav3207@gmail.com"}
 ]
 readme = "README.md"
-requires-python = ">=3.10.0,<3.11"
+requires-python = ">=3.10.0,<3.11.12"
 dependencies = [
     "requests>=2.31.0",
     "dnspython>=2.4.0",
@@ -27,9 +28,9 @@ dependencies = [
 recon-stack = "recon_stack.cli:cli"
 
 [project.urls]
-Homepage = "https://github.com/yourusername/recon-stack"
-Repository = "https://github.com/yourusername/recon-stack"
-Issues = "https://github.com/yourusername/recon-stack/issues"
+Homepage = "https://github.com/aegion-dynamic/recon-stack"
+Repository = "https://github.com/aegion-dynamic/recon-stack"
+Issues = "https://github.com/aegion-dynamic/recon-stack/issues"
 
 [tool.poetry]
 name = "recon-stack"

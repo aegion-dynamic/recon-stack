@@ -218,3 +218,6 @@ __marimo__/
 
 # project specific
 output/
+
+# MacOS
+.DS_Store
